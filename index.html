@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Simulador 3D del carrito</title>
+<meta name="claude:search" content="Simulador web en 3D de un carrito WiFi tipo ESP32 con MicroPython, con retraso de red ajustable, pérdida de paquetes, inercia de motores, un cuarto amueblado con sofá, mesa y conos, y tres cámaras: seguir, aérea y a bordo. Se maneja con botones o teclado y muestra el registro de órdenes que envía el celular.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--txt:#1b1f24;--mut:#667085;--bd:#d8dce2;--acc:#2563eb;--sky:#cfd6df;--warn:#dc2626;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#111418;--card:#1a1f26;--txt:#e8ebef;--mut:#94a0b0;--bd:#2c343e;--acc:#60a5fa;--sky:#1d242d;--warn:#f87171}}
+:root[data-theme="dark"]{--bg:#111418;--card:#1a1f26;--txt:#e8ebef;--mut:#94a0b0;--bd:#2c343e;--acc:#60a5fa;--sky:#1d242d;--warn:#f87171;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:14px;display:grid;gap:14px;grid-template-columns:1fr}
+@media(min-width:840px){.wrap{grid-template-columns:1.7fr 1fr}}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px}
+h1{font-size:17px;margin:0 0 2px}.sub{color:var(--mut);font-size:13px;margin:0 0 10px}
+#view{width:100%;border-radius:10px;border:1px solid var(--bd);overflow:hidden;touch-action:none}
+#view canvas{display:block}
+.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:250px;margin:4px auto 10px}
+button{font:inherit;color:var(--txt);background:var(--bg);border:1px solid var(--bd);border-radius:12px;padding:15px 0;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none}
+button:active,button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.stop{background:var(--warn);color:#fff;border-color:var(--warn)}
+.row{display:flex;align-items:center;gap:10px;margin:6px 0;font-size:14px}.row label{width:84px}.row input{flex:1}.row b{width:58px;text-align:right}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:3px 12px;font-size:13px;color:var(--mut);margin-top:8px}.stats b{color:var(--txt);font-weight:600}
+#log{height:120px;overflow:auto;background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:8px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;margin-top:8px;white-space:pre-wrap}
+.wifi{font-size:13px;color:var(--mut);margin-bottom:6px}.wifi b{color:var(--txt)}
+.mini{padding:8px 12px;font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>Simulador 3D del carrito</h1>
+    <p class="sub">WASD o flechas para manejar, espacio para parar, C para cambiar de cámara.</p>
+    <div id="view"></div>
+  </div>
+  <div class="card">
+    <div class="wifi">Red simulada: <b>CARRITO</b> · <b>http://192.168.4.1</b></div>
+    <div class="pad">
+      <span></span><button data-k="f">▲</button><span></span>
+      <button data-k="l">◀</button><button class="stop" id="stop">■</button><button data-k="r">▶</button>
+      <span></span><button data-k="b">▼</button><span></span>
+    </div>
+    <div class="row"><label for="sp">Velocidad</label><input id="sp" type="range" min="20" max="100" value="70"><b id="spv">70%</b></div>
+    <div class="row"><label for="lat">Retraso WiFi</label><input id="lat" type="range" min="0" max="800" step="10" value="180"><b id="latv">180 ms</b></div>
+    <div class="row"><label for="loss">Pérdida</label><input id="loss" type="range" min="0" max="40" value="0"><b id="lossv">0%</b></div>
+    <div class="stats">
+      <span>Tu orden: <b id="so">parar</b></span><span>En el carrito: <b id="sq">parar</b></span>
+      <span>Motor izq: <b id="sl">0</b></span><span>Motor der: <b id="sr">0</b></span>
+      <span>Velocidad: <b id="sv">0 cm/s</b></span><span>Estado: <b id="se">libre</b></span>
+      <span>Cámara: <b id="sc">seguir</b></span><span>Último ping: <b id="sp2">-</b></span>
+    </div>
+    <div class="row" style="margin-top:10px"><button class="mini" id="cam">Cámara</button><button class="mini" id="reset">Reiniciar</button></div>
+    <div id="log"></div>
+  </div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const RW=6,RD=4,RAD=0.15; // cuarto de 6 x 4 m, todo en metros
+const car={x:0.7,z:3.3,a:0,L:0,R:0};
+const rects=[],circs=[];
+let keys={f:0,b:0,l:0,r:0},applied={f:0,b:0,l:0,r:0},queue=[],lastArrive=0,lastName='parar',hit=false,camMode=0,prevLin=0,tiltP=0,tiltR=0;
+function css(v){return getComputedStyle(document.documentElement).getPropertyValue(v).trim()}
+// ---------- Escena
+const view=$('view');
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.shadowMap.enabled=true;view.appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(60,1.5,0.02,60);
+scene.add(new THREE.HemisphereLight(0xfff4e0,0x8a7a6a,0.75));
+const sun=new THREE.DirectionalLight(0xfff1d6,0.75);
+sun.position.set(3.5,6,2.5);sun.target.position.set(3,0,2);sun.castShadow=true;
+Object.assign(sun.shadow.camera,{left:-4.5,right:4.5,top:3.5,bottom:-3.5,near:1,far:15});
+sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-0.0005;
+scene.add(sun,sun.target);
+function mat(c,o){return new THREE.MeshStandardMaterial(Object.assign({color:c,roughness:.75},o||{}))}
+function bx(w,h,d,c,x,y,z,p,o){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),o||mat(c));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;(p||scene).add(m);return m}
+function cyl(rt,rb,h,c,x,y,z,p,seg){const m=new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg||20),mat(c));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;(p||scene).add(m);return m}
+function tex(w,h,fn,rx,ry){const c=document.createElement('canvas');c.width=w;c.height=h;fn(c.getContext('2d'),w,h);
+  const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(rx,ry);t.anisotropy=4;return t}
+const wood=tex(512,512,(x,w,h)=>{for(let r=0;r<8;r++){for(let p=-1;p<3;p++){const px=p*256+(r%2?128:0),y=r*64;
+  x.fillStyle=`hsl(${26+Math.random()*6},${38+Math.random()*10}%,${38+Math.random()*10}%)`;x.fillRect(px,y,256,64);
+  x.strokeStyle='rgba(60,30,10,.18)';x.lineWidth=1;for(let i=0;i<7;i++){const gy=y+4+Math.random()*56;x.beginPath();x.moveTo(px,gy);x.lineTo(px+256,gy+Math.random()*3-1.5);x.stroke()}
+  x.strokeStyle='rgba(30,15,5,.6)';x.lineWidth=2;x.strokeRect(px,y,256,64)}}},3,2);
+const rugT=tex(256,256,(x,w,h)=>{x.fillStyle='#7c2d3a';x.fillRect(0,0,w,h);x.strokeStyle='#e8d9b5';x.lineWidth=8;x.strokeRect(14,14,w-28,h-28);
+  x.lineWidth=3;x.strokeRect(34,34,w-68,h-68);x.fillStyle='#e8d9b5';for(let i=0;i<5;i++){x.beginPath();x.arc(w/2,h/2,10+i*18,0,7);x.globalAlpha=.12;x.fill();x.globalAlpha=1}},1,1);
+// Piso, alfombra y paredes
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(RW,RD),new THREE.MeshStandardMaterial({map:wood,roughness:.5}));
+floor.rotation.x=-Math.PI/2;floor.position.set(RW/2,0,RD/2);floor.receiveShadow=true;scene.add(floor);
+const rug=new THREE.Mesh(new THREE.PlaneGeometry(2.4,1.6),new THREE.MeshStandardMaterial({map:rugT,roughness:1}));
+rug.rotation.x=-Math.PI/2;rug.position.set(3.2,0.004,1.9);rug.receiveShadow=true;scene.add(rug);
+const wm=mat(0xe9e3d8,{roughness:.95}),bm=mat(0x6b4a2f);
+for(const[x,z,w,d]of[[RW/2,-0.05,RW+0.2,0.1],[RW/2,RD+0.05,RW+0.2,0.1],[-0.05,RD/2,0.1,RD],[RW+0.05,RD/2,0.1,RD]])bx(w,2.5,d,0,x,1.25,z,0,wm);
+bx(RW,0.1,0.02,0,RW/2,0.05,0.01,0,bm);bx(RW,0.1,0.02,0,RW/2,0.05,RD-0.01,0,bm);bx(0.02,0.1,RD,0,0.01,0.05,RD/2,0,bm);bx(0.02,0.1,RD,0,RW-0.01,0.05,RD/2,0,bm);
+bx(1.2,1.0,0.03,0,3.0,1.5,0.02,0,mat(0x9ec5e6,{emissive:0x5a7da0})); // ventana
+// Muebles (con colisión)
+function addRect(cx,cz,w,d){rects.push([cx-w/2,cz-d/2,w,d])}
+const sofa=new THREE.Group();sofa.position.set(1.5,0,0.5);scene.add(sofa);
+bx(1.9,0.4,0.8,0x475569,0,0.2,0,sofa);bx(1.9,0.45,0.2,0x3b4658,0,0.62,-0.3,sofa);
+bx(0.15,0.25,0.8,0x3b4658,-0.875,0.52,0,sofa);bx(0.15,0.25,0.8,0x3b4658,0.875,0.52,0,sofa);
+bx(0.8,0.12,0.6,0x5a6b82,-0.4,0.46,0.05,sofa);bx(0.8,0.12,0.6,0x5a6b82,0.4,0.46,0.05,sofa);addRect(1.5,0.5,1.9,0.8);
+const tbl=new THREE.Group();tbl.position.set(3.2,0,1.9);scene.add(tbl);
+bx(1.0,0.05,0.5,0xa16207,0,0.39,0,tbl);bx(0.9,0.02,0.4,0x7c4a06,0,0.35,0,tbl);
+for(const[lx,lz]of[[-.45,-.2],[.45,-.2],[-.45,.2],[.45,.2]])bx(0.05,0.36,0.05,0x7c4a06,lx,0.18,lz,tbl);
+bx(0.2,0.1,0.14,0xf1f5f9,0.1,0.46,0,tbl);addRect(3.2,1.9,1.0,0.5);
+bx(0.5,0.45,0.5,0xb8935a,4.8,0.225,1.0);bx(0.5,0.01,0.06,0xe5d3a8,4.8,0.455,1.0);addRect(4.8,1.0,0.5,0.5);
+const shelf=new THREE.Group();shelf.position.set(RW-0.2,0,2.0);scene.add(shelf);
+bx(0.36,1.6,1.2,0x5c3d22,0,0.8,0,shelf);
+for(let r=0;r<4;r++)for(let i=0;i<7;i++)bx(0.22,0.28,0.1,[0xb91c1c,0x1d4ed8,0x15803d,0xca8a04,0x7e22ce][(r+i)%5],-0.08,0.2+r*0.38,-0.5+i*0.15,shelf);
+addRect(RW-0.2,2.0,0.4,1.2);
+for(const[cx,cz]of[[1.6,3.0],[2.2,3.35],[2.8,3.0]]){ // conos
+  const cn=new THREE.Mesh(new THREE.ConeGeometry(0.09,0.34,20),mat(0xf97316));cn.position.set(cx,0.17,cz);cn.castShadow=true;scene.add(cn);
+  bx(0.22,0.02,0.22,0x1f2937,cx,0.01,cz);circs.push([cx,cz,0.11])}
+cyl(0.2,0.16,0.35,0x92400e,5.0,0.175,3.2);const leaf=new THREE.Mesh(new THREE.SphereGeometry(0.28,16,12),mat(0x2f7d32));
+leaf.position.set(5.0,0.58,3.2);leaf.castShadow=true;scene.add(leaf);circs.push([5.0,3.2,0.24]);
+// ---------- Carrito (unidades en metros, ~26 cm de largo)
+const g=new THREE.Group(),b=new THREE.Group();g.add(b);
+const bodyMat=mat(0x2563eb,{roughness:.35,metalness:.2}),tailMat=new THREE.MeshBasicMaterial({color:0x771111});
+bx(0.25,0.012,0.14,0x1f2937,0,0.045,0,b);
+bx(0.22,0.04,0.12,0,0,0.075,0,b,bodyMat);
+bx(0.09,0.034,0.1,0x9fd0ee,0.025,0.112,0,b,mat(0x9fd0ee,{roughness:.1,metalness:.3}));
+bx(0.075,0.004,0.038,0x15803d,-0.085,0.097,0,b);bx(0.016,0.005,0.016,0x111111,-0.085,0.1,0,b);
+cyl(0.002,0.002,0.06,0x111111,-0.11,0.125,0.03,b,6);
+const tip=new THREE.Mesh(new THREE.SphereGeometry(0.005,8,8),mat(0xef4444));tip.position.set(-0.11,0.155,0.03);b.add(tip);
+bx(0.01,0.025,0.14,0x111827,0.128,0.05,0,b);
+for(const s of[-1,1]){bx(0.006,0.014,0.028,0,0.12,0.075,s*0.045,b,new THREE.MeshBasicMaterial({color:0xfffbe0}));
+  bx(0.006,0.014,0.028,0,-0.113,0.075,s*0.045,b,tailMat);
+  const us=cyl(0.011,0.011,0.012,0xcbd5e1,0.123,0.065,s*0.025,b,16);us.rotation.z=Math.PI/2}
+const wheels=[];
+for(const[wx,wz,side]of[[0.08,-0.093,'L'],[-0.08,-0.093,'L'],[0.08,0.093,'R'],[-0.08,0.093,'R']]){
+  const w=new THREE.Group();w.position.set(wx,0.033,wz);
+  const t=cyl(0.033,0.033,0.025,0x111827,0,0,0,w,28),r=cyl(0.02,0.02,0.027,0xd1d5db,0,0,0,w,16);
+  t.rotation.x=r.rotation.x=Math.PI/2;
+  bx(0.006,0.03,0.028,0x374151,0.012,0,0,w);g.add(w);wheels.push([w,side])}
+const sl=new THREE.SpotLight(0xfff3d0,1.1,3,0.55,0.6);sl.position.set(0.12,0.08,0);sl.target.position.set(1.5,0,0);g.add(sl,sl.target);
+scene.add(g);
+// ---------- Tamaño y tema
+function resize(){const w=view.clientWidth,h=Math.round(w*0.66);renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix()}
+function theme(){scene.background=new THREE.Color(css('--sky'))}
+addEventListener('resize',resize);matchMedia('(prefers-color-scheme: dark)').addEventListener('change',theme);resize();theme();
+// ---------- Órdenes y red simulada
+function nameOf(s){const v=s.f-s.b,t=s.r-s.l;if(!v&&!t)return 'parar';
+  const p=[];if(v>0)p.push('adelante');if(v<0)p.push('atras');if(t>0)p.push('derecha');if(t<0)p.push('izquierda');return p.join('+')}
+function log(s){const d=$('log');d.textContent+=s+'\n';d.scrollTop=d.scrollHeight}
+function send(){const n=nameOf(keys);$('so').textContent=n;if(n===lastName)return;lastName=n;
+  if(Math.random()*100<+$('loss').value){log('→ GET /'+n+'\n✗ sin respuesta (paquete perdido)');return}
+  const now=performance.now(),d=+$('lat').value*(0.75+Math.random()*0.5);
+  const at=Math.max(now+d,lastArrive+4);lastArrive=at;queue.push({at,sent:now,s:{...keys},n});log('→ GET /'+n)}
+function sync(){document.querySelectorAll('[data-k]').forEach(b=>b.classList.toggle('on',!!keys[b.dataset.k]))}
+function stopAll(){keys={f:0,b:0,l:0,r:0};send();sync()}
+function toggleCam(){camMode=(camMode+1)%3;$('sc').textContent=['seguir','aérea','a bordo'][camMode]}
+const map={w:'f',arrowup:'f',s:'b',arrowdown:'b',a:'l',arrowleft:'l',d:'r',arrowright:'r'};
+addEventListener('keydown',e=>{const k=map[e.key.toLowerCase()];
+  if(k){keys[k]=1;e.preventDefault();send();sync()}
+  else if(e.key===' '){e.preventDefault();stopAll()}
+  else if(e.key.toLowerCase()==='c')toggleCam()});
+addEventListener('keyup',e=>{const k=map[e.key.toLowerCase()];if(k){keys[k]=0;send();sync()}});
+document.querySelectorAll('[data-k]').forEach(b=>{const k=b.dataset.k;
+  b.addEventListener('pointerdown',e=>{b.setPointerCapture(e.pointerId);keys[k]=1;send();sync()});
+  ['pointerup','pointercancel'].forEach(ev=>b.addEventListener(ev,()=>{keys[k]=0;send();sync()}))});
+$('stop').onclick=stopAll;$('cam').onclick=toggleCam;
+$('sp').oninput=e=>$('spv').textContent=e.target.value+'%';
+$('lat').oninput=e=>$('latv').textContent=e.target.value+' ms';
+$('loss').oninput=e=>$('lossv').textContent=e.target.value+'%';
+$('reset').onclick=()=>{Object.assign(car,{x:0.7,z:3.3,a:0,L:0,R:0});keys={f:0,b:0,l:0,r:0};applied={f:0,b:0,l:0,r:0};queue=[];lastName='parar';$('so').textContent=$('sq').textContent='parar';sync();log('-- reinicio --')};
+// ---------- Física
+function collide(){hit=false;
+  if(car.x<RAD){car.x=RAD;hit=true}if(car.x>RW-RAD){car.x=RW-RAD;hit=true}
+  if(car.z<RAD){car.z=RAD;hit=true}if(car.z>RD-RAD){car.z=RD-RAD;hit=true}
+  for(const[x,z,w,d]of rects){const cx=Math.max(x,Math.min(car.x,x+w)),cz=Math.max(z,Math.min(car.z,z+d));
+    const dx=car.x-cx,dz=car.z-cz,l=Math.hypot(dx,dz);
+    if(l<RAD){hit=true;if(l>0){car.x=cx+dx/l*RAD;car.z=cz+dz/l*RAD}else car.z=z-RAD}}
+  for(const[x,z,r]of circs){const dx=car.x-x,dz=car.z-z,l=Math.hypot(dx,dz),m=r+RAD;
+    if(l<m){hit=true;if(l>0){car.x=x+dx/l*m;car.z=z+dz/l*m}}}}
+const camPos=new THREE.Vector3(0.2,0.4,3.3),camLook=new THREE.Vector3(1,0,3.3);
+let t0=performance.now();
+function step(now){
+  const dt=Math.min(.05,(now-t0)/1000);t0=now;
+  while(queue.length&&queue[0].at<=now){const p=queue.shift();applied=p.s;const ms=Math.round(now-p.sent);
+    $('sq').textContent=p.n;$('sp2').textContent=ms+' ms';log('← 200 OK ('+ms+' ms)')}
+  const v=applied.f-applied.b,t=applied.r-applied.l;
+  const tl=Math.max(-1,Math.min(1,v+t)),tr=Math.max(-1,Math.min(1,v-t));
+  const k=Math.min(1,dt*6);car.L+=(tl-car.L)*k;car.R+=(tr-car.R)*k;
+  const vmax=0.9*$('sp').value/100,wb=0.42;
+  const lin=(car.L+car.R)/2*vmax,ang=(car.L-car.R)*vmax/wb;
+  car.a+=ang*dt;car.x+=Math.cos(car.a)*lin*dt;car.z+=Math.sin(car.a)*lin*dt;
+  collide();
+  const acc=Math.max(-3,Math.min(3,(lin-prevLin)/Math.max(dt,0.001)));prevLin=lin;
+  const f2=Math.min(1,dt*8);tiltP+=(acc*0.012-tiltP)*f2;tiltR+=(-ang*lin*0.12-tiltR)*f2;
+  g.position.set(car.x,0,car.z);g.rotation.y=-car.a;b.rotation.z=tiltP;b.rotation.x=tiltR;
+  bodyMat.color.set(hit?0xdc2626:0x2563eb);
+  tailMat.color.set(applied.f||applied.b||applied.l||applied.r?0x771111:0xff2a2a);
+  for(const[w,side]of wheels)w.rotation.z-=(side==='L'?car.L:car.R)*vmax*dt/0.033;
+  const dx=Math.cos(car.a),dz=Math.sin(car.a);let tp,tk,f;
+  if(camMode===0){tp=[car.x-dx*0.9,0.42,car.z-dz*0.9];tk=[car.x+dx*0.5,0.06,car.z+dz*0.5];f=4;
+    tp[0]=Math.max(0.12,Math.min(RW-0.12,tp[0]));tp[2]=Math.max(0.12,Math.min(RD-0.12,tp[2]))}
+  else if(camMode===1){tp=[RW/2,7.2,RD+2.2];tk=[RW/2,0,RD/2];f=4}
+  else{tp=[car.x+dx*0.08,0.13,car.z+dz*0.08];tk=[car.x+dx*1.5,0.04,car.z+dz*1.5];f=60}
+  const ff=Math.min(1,dt*f);camPos.lerp(new THREE.Vector3(...tp),ff);camLook.lerp(new THREE.Vector3(...tk),ff);
+  camera.position.copy(camPos);camera.lookAt(camLook);
+  renderer.render(scene,camera);
+  $('sl').textContent=car.L.toFixed(2);$('sr').textContent=car.R.toFixed(2);
+  $('sv').textContent=Math.round(Math.abs(lin)*100)+' cm/s';$('se').textContent=hit?'choque':'libre';
+  requestAnimationFrame(step)}
+log('Conectado a CARRITO (simulado)');
+requestAnimationFrame(step);
+</script>
+</body>
+</html>
